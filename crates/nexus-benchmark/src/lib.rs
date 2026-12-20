@@ -196,8 +196,14 @@ fn query_memory(handle: HANDLE) -> Result<(u64, u64, u64), Error> {
     unsafe { GetProcessMemoryInfo(handle, ptr, size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32) }
         .map_err(|e| Error::from_win32("GetProcessMemoryInfo failed", e))?;
 
+    let working_set = if counters.PrivateWorkingSetSize > 0 {
+        counters.PrivateWorkingSetSize as u64
+    } else {
+        counters.WorkingSetSize as u64
+    };
+
     Ok((
-        counters.PrivateWorkingSetSize as u64,
+        working_set,
         counters.PrivateUsage as u64,
         counters.PageFaultCount as u64,
     ))
