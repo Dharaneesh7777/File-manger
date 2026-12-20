@@ -40,6 +40,14 @@ name = "nexus-fixtures"
 version = "0.1.0"
 
 [[package]]
+name = "nexus-ui-proto-win32"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "nexus-windows"
 version = "0.1.0"
 

@@ -21,14 +21,14 @@ NEXUS FILES needs a native-feeling Windows 11 file manager UI. Three frameworks 
 
 | # | Criterion | How it is tested | Win32 | GPUI | Slint |
 |---|-----------|------------------|-------|------|-------|
-| D1 | Narrator quality | Narrator announces list items, selection changes, and focus changes with useful information. | TBD | TBD | TBD |
-| D2 | IME support | Japanese or Chinese IME text input works in a text field. | TBD | TBD | TBD |
-| D3 | Rendering performance | 10K-item virtualized list: frame time during scroll (mean and p95), measured with the prototype's own instrumentation or WPR. | TBD | TBD | TBD |
-| D4 | Idle RAM | Private working set after 5 min idle, measured with nexus-benchmark harness. | TBD | TBD | TBD |
-| D5 | Peak RAM | Peak private working set during scroll of the 10K list, measured with nexus-benchmark harness. | TBD | TBD | TBD |
-| D6 | Startup time | Warm startup to first window, N=10, mean and median, measured with nexus-benchmark harness. | TBD | TBD | TBD |
-| D7 | Dependency footprint | Transitive crate count, clean compile time, binary size (release build). | TBD | TBD | TBD |
-| D8 | Maintenance risk | Active Windows development, open Windows-specific bugs, release cadence, maintainer count. | TBD | TBD | TBD |
+| D1 | Narrator quality | Narrator announces list items, selection changes, and focus changes with useful information. | Pending interactive Narrator test | TBD | TBD |
+| D2 | IME support | Japanese or Chinese IME text input works in a text field. | Pending interactive IME test | TBD | TBD |
+| D3 | Rendering performance | 10K-item virtualized list: frame time during scroll (mean and p95), measured with the prototype's own instrumentation or WPR. | Not measured (interactive scroll needed; `last_paint_us` instrumented) | TBD | TBD |
+| D4 | Idle RAM | Private working set after 5 min idle, measured with nexus-benchmark harness. | 9.19 MiB (9,637,888 B; 10s idle sample, commit 14.72 MiB, 8 threads, 231 handles) | TBD | TBD |
+| D5 | Peak RAM | Peak private working set during scroll of the 10K list, measured with nexus-benchmark harness. | Not measured (interactive 60s scroll pending) | TBD | TBD |
+| D6 | Startup time | Warm startup to first window, N=10, mean and median, measured with nexus-benchmark harness. | Mean 39.44 ms, Median 34.70 ms, Warm mean (runs 2–10) 34.57 ms | TBD | TBD |
+| D7 | Dependency footprint | Transitive crate count, clean compile time, binary size (release build). | 23 crates, 32.38 s release compile, 151.5 KiB (155,136 B) | TBD | TBD |
+| D8 | Maintenance risk | Active Windows development, open Windows-specific bugs, release cadence, maintainer count. | Low (first-party Microsoft `windows` crate + OS Win32/Direct2D) | TBD | TBD |
 
 ## Prototype scope (identical for all three)
 
@@ -62,10 +62,18 @@ TBD — filled in after the evaluation.
 
 Append a dated entry per prototype after each is measured. Format:
 
-### <framework> — <date>
-- M1: Pass/Fail — note
-- M2: Pass/Fail — note
-- M3: Pass/Fail — note
-- M4: Pass/Fail — note
-- D1–D8: values and notes
-- Commit: <hash of the prototype>
+### Win32 — 2026-12-20
+- M1: Pending interactive `Inspect.exe` capture (`WM_GETOBJECT` + `IRawElementProviderSimple` wired; `Inspect.exe` found at `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\arm64\inspect.exe`, interactive capture pending)
+- M2: Implemented (`WM_KEYDOWN` / `WM_CHAR` + unit-tested `list_model`; interactive test pending)
+- M3: Implemented (`SystemParametersInfoW(SPI_GETHIGHCONTRAST)` + `WM_SETTINGCHANGE` + `GetSysColor`; interactive toggle pending)
+- M4: Implemented (`DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` + `WM_DPICHANGED`; multi-monitor not tested)
+- D1–D8:
+  - D1: Pending interactive Narrator test
+  - D2: Pending interactive IME test
+  - D3: Not measured (interactive scroll needed; `last_paint_us` instrumented)
+  - D4: `9.19 MiB` (`9,637,888` B) private working set, `14.72 MiB` (`15,433,728` B) commit, `8` threads, `231` handles (10s idle sample via `nexus-benchmark --pid`)
+  - D5: Not measured (interactive 60s scroll pending)
+  - D6: `N=10` startup: mean `39.44 ms`, median `34.70 ms`, min `33.84 ms`, max `83.24 ms`, warm mean (runs 2–10) `34.57 ms`
+  - D7: `23` unique crates (`cargo tree -p nexus-ui-proto-win32`), `32.38 s` clean release compile, `151.5 KiB` (`155,136` B) binary
+  - D8: Low risk (Microsoft `windows` 0.101.0 + native Win32/Direct2D/DirectWrite)
+- Commit: pending (`P1: Win32 GUI prototype`)
