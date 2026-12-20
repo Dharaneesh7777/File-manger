@@ -33,9 +33,11 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+
       - name: Check dependency policy
-        # Uses EmbarkStudios/cargo-deny-action to avoid compiling cargo-deny on every CI run.
-        uses: EmbarkStudios/cargo-deny-action@v2
+        run: cargo deny check
 
       - name: Check unsafe SAFETY comments
         shell: pwsh
