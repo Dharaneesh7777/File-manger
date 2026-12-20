@@ -23,6 +23,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-fixtures"
+version = "0.1.0"
+
+[[package]]
 name = "nexus-windows"
 version = "0.1.0"
 

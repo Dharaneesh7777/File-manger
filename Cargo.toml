@@ -4,6 +4,7 @@ members = [
     "crates/nexus-core",
     "crates/nexus-windows",
     "crates/nexus-benchmark",
+    "tests/fixtures",
 ]
 resolver = "2"
 
