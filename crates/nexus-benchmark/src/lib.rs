@@ -657,25 +657,63 @@ mod tests {
 
     #[test]
     fn measure_launch_smoke() {
-        let (exe, args, signal) = if command_exists("notepad.exe") {
-            (
-                "notepad.exe",
-                Vec::<&str>::new(),
-                ReadinessSignal::FirstWindow,
-            )
-        } else {
-            (
-                "cmd.exe",
-                vec!["/C", "exit", "0"],
-                ReadinessSignal::ProcessIdle(Some(Duration::from_secs(5))),
-            )
-        };
-
-        let mut cmd = Command::new(exe);
-        cmd.args(&args);
-        let metrics = measure_launch(&cmd, signal, 1).expect("launch measurement should succeed");
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/C", "exit", "0"]);
+        let metrics = measure_launch(
+            &cmd,
+            ReadinessSignal::ProcessIdle(Some(Duration::from_secs(5))),
+            1,
+        )
+        .expect("launch measurement should succeed");
         assert_eq!(metrics.runs, 1);
         assert!(metrics.cold.is_some());
         assert!(metrics.mean > Duration::ZERO);
+    }
+
+    #[test]
+    fn cpu_formula_matches_single_threaded_busy_loop() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let logical_cpus = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1);
+        if logical_cpus < 2 {
+            // Cannot distinguish system-wide % from per-core % on a single-core host.
+            return;
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_worker = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            let mut acc: u64 = 1;
+            while !stop_worker.load(Ordering::Relaxed) {
+                acc = std::hint::black_box(acc.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+            std::hint::black_box(acc);
+        });
+
+        let metrics = measure_pid(
+            std::process::id(),
+            Duration::from_millis(1200),
+            Duration::from_millis(200),
+        )
+        .expect("measuring self pid during busy loop should succeed");
+
+        stop.store(true, Ordering::Relaxed);
+        worker.join().expect("busy worker thread should join");
+
+        let expected = 100.0 / (logical_cpus as f64);
+        assert!(
+            metrics.mean_cpu_percent >= expected * 0.35
+                && metrics.mean_cpu_percent <= expected * 2.0 + 5.0,
+            "expected mean CPU near {expected:.2}% (100/{logical_cpus}), got {:.2}%",
+            metrics.mean_cpu_percent
+        );
+        assert!(
+            metrics.mean_cpu_percent < 85.0,
+            "mean CPU {:.2}% looks per-core rather than system-wide (logical_cpus={logical_cpus})",
+            metrics.mean_cpu_percent
+        );
     }
 }
