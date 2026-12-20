@@ -2,6 +2,8 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod dataset;
+
 use std::fmt;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
