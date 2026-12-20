@@ -1,0 +1,13 @@
+[workspace]
+members = [
+    "crates/nexus-app",
+    "crates/nexus-core",
+    "crates/nexus-windows",
+    "crates/nexus-benchmark",
+]
+resolver = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
