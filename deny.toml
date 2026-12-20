@@ -14,12 +14,11 @@ ignore = []
 
 [licenses]
 version = 2
+# Narrowed to licenses actually encountered in the current dependency graph;
+# BSD-2-Clause, BSD-3-Clause, and ISC will be added when a dependency requires them.
 allow = [
     "MIT",
     "Apache-2.0",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "ISC",
     "Unicode-3.0",
 ]
 # Explicitly rejected copyleft licenses (verified against allowlist; any unlisted license is denied).

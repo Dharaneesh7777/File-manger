@@ -61,14 +61,38 @@ cargo run -q -p nexus-benchmark --bin nexus-benchmark -- --pid 2404 --duration 6
 
 ### Startup, Directory Listing, and File Operations
 
+#### Warm Startup (`explorer.exe <temp_dir>`, `CabinetWClass`, `N = 10`)
+
+Command:
+```text
+cargo run -q -p nexus-benchmark --bin nexus-benchmark -- --launch-window explorer.exe --arg <temp_dir> --class CabinetWClass --runs 10
+```
+
+| Metric | Value | Unit | Notes |
+| --- | --- | --- | --- |
+| Runs | `10` | count | `ReadinessSignal::NewWindow { class_name: "CabinetWClass" }` |
+| First run (`cold` field) | `588.79` | ms | First warm-shell window creation in batch |
+| Subsequent runs (`warm` field, runs 2–10) | `424.11` | ms | Mean of runs 2–10 |
+| Mean (`N = 10`) | `440.58` | ms | Across all 10 runs |
+| Median (`N = 10`) | `431.48` | ms | Across all 10 runs |
+| Min | `398.43` | ms | Fastest run (Run 9) |
+| Max | `588.79` | ms | Slowest run (Run 1) |
+
+Raw runs (ms): `588.793`, `420.685`, `440.978`, `439.655`, `430.978`, `399.831`, `443.617`, `431.972`, `398.432`, `410.821`.
+
 | Benchmark | Result | Method / Reason |
 | --- | --- | --- |
-| Cold startup (`N = 10`) | `not measured` | Restarting/killing the live desktop shell `explorer.exe` disrupts the active session, and `nexus-benchmark` does not yet track new `CabinetWClass` windows inside an existing shell PID. |
-| Warm startup (`N = 10`) | `not measured` | `explorer.exe <path>` delegates to existing PID `2404` and exits the launcher stub; requires UI Automation `WindowOpened` / `CabinetWClass` tracking. |
-| `small_100k` directory listing | `not measured` | GUI timing not instrumentable with current tooling (requires interactive UI Automation / visual progress-bar observation on Explorer's `CabinetWClass` window). |
-| `mixed_10k` directory listing | `not measured` | GUI timing not instrumentable with current tooling (requires interactive UI Automation / visual progress-bar observation). |
+| Cold startup (`N = 10`) | `not measured` | Requires controlled shell restart (killing all `explorer.exe`, waiting 5s, launching, and waiting for `CabinetWClass`), which disrupts the active desktop session. |
+| `small_100k` directory listing | `not measured` | Requires UI Automation (`IUIAutomationElement` list-view item-count polling) to observe when Explorer finishes populating 100,000 items. |
+| `mixed_10k` directory listing | `not measured` | Requires UI Automation (`IUIAutomationElement`) to drive navigation and observe list-view completion. |
 | Small-file copy (10K × 1–4 KB) | `not measured` | Requires driving Explorer's GUI copy dialog (`IFileOperation` / shell drag-drop) in an interactive desktop session. |
 | Large-file copy (5 × 2 GB) | `not measured` | Requires driving Explorer's GUI copy dialog in an interactive desktop session. |
+
+## Tooling Gaps
+
+1. **UI Automation (UIA) list-view completion (`small_100k`, `mixed_10k`)**: `nexus-benchmark` currently uses Win32 window enumeration (`EnumWindows` + `GetClassNameW`) and has no UIA (`IUIAutomation`) client, so it cannot drive Explorer's address bar or poll the list view's item count / progress indicator.
+2. **Controlled cold-shell restart**: Measuring true cold `explorer.exe` startup requires terminating the desktop shell and waiting for re-initialization in an isolated or scripted desktop session.
+3. **Configurable `--pid` polling interval**: `nexus-benchmark --pid` currently polls at a fixed 250 ms cadence rather than an explicit `--interval` flag (e.g. 1 Hz for idle, 100 ms for peak memory).
 
 ## Limitations
 

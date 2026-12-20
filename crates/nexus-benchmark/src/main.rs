@@ -10,12 +10,15 @@ use std::time::Duration;
 use nexus_benchmark::dataset::{
     DatasetCreateOutcome, DatasetPreset, create_dataset, verify_dataset,
 };
-use nexus_benchmark::{ReadinessSignal, measure_launch, measure_pid};
+use nexus_benchmark::{ReadinessSignal, measure_launch, measure_launch_with_runs, measure_pid};
 
 fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  nexus-benchmark --pid <pid> --duration <seconds>");
     eprintln!("  nexus-benchmark --launch <exe> --runs <n>");
+    eprintln!(
+        "  nexus-benchmark --launch-window <exe> [--arg <arg>] --class <class_name> --runs <n>"
+    );
     eprintln!(
         "  nexus-benchmark dataset create --name <small_100k|mixed_10k|large_files> --seed <u64> --root <path>"
     );
@@ -86,8 +89,78 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "--launch-window" => handle_launch_window(&args[2..]),
         _ => {
             print_usage();
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[derive(Debug)]
+#[cfg_attr(not(feature = "json"), allow(dead_code))]
+#[cfg_attr(feature = "json", derive(serde::Serialize))]
+struct LaunchWindowReport {
+    summary: nexus_benchmark::StartupMetrics,
+    raw_runs_ms: Vec<f64>,
+}
+
+fn handle_launch_window(args: &[String]) -> ExitCode {
+    if args.is_empty() {
+        print_usage();
+        return ExitCode::FAILURE;
+    }
+    let exe = &args[0];
+    let mut cmd_args: Vec<String> = Vec::new();
+    let mut class_name: Option<String> = None;
+    let mut runs: Option<usize> = None;
+
+    let mut i = 1;
+    while i + 1 < args.len() {
+        match args[i].as_str() {
+            "--arg" => cmd_args.push(args[i + 1].clone()),
+            "--class" => class_name = Some(args[i + 1].clone()),
+            "--runs" => {
+                runs = match args[i + 1].parse() {
+                    Ok(v) if v > 0 => Some(v),
+                    _ => {
+                        eprintln!("invalid runs count");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            other => {
+                eprintln!("unknown flag: {other}");
+                return ExitCode::FAILURE;
+            }
+        }
+        i += 2;
+    }
+
+    let (Some(class_name), Some(runs)) = (class_name, runs) else {
+        print_usage();
+        return ExitCode::FAILURE;
+    };
+
+    let mut cmd = Command::new(exe);
+    cmd.args(&cmd_args);
+    match measure_launch_with_runs(
+        &cmd,
+        ReadinessSignal::NewWindow {
+            class_name,
+            timeout: Duration::from_secs(15),
+        },
+        runs,
+    ) {
+        Ok((summary, raw)) => {
+            let raw_runs_ms = raw.into_iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+            print_json(&LaunchWindowReport {
+                summary,
+                raw_runs_ms,
+            })
+        }
+        Err(e) => {
+            eprintln!("{e}");
             ExitCode::FAILURE
         }
     }

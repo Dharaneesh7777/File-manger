@@ -4,6 +4,7 @@
 
 pub mod dataset;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
@@ -13,7 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -27,7 +28,7 @@ use windows::Win32::System::Threading::{
     WaitForInputIdle, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -129,11 +130,20 @@ pub struct StartupMetrics {
 /// - `ProcessIdle`: waits via `WaitForInputIdle` (with an optional timeout)
 ///   for the process message queue to become idle, or returns immediately for
 ///   non-GUI console processes.
+/// - `NewWindow`: snapshots visible top-level windows of `class_name` before
+///   launch and polls until a new visible window of that class appears (or
+///   `timeout` expires). Detects both direct-process windows and delegated
+///   shell windows (such as `explorer.exe <path>` opening a `CabinetWClass`
+///   window inside the existing shell process).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadinessSignal {
     FirstWindow,
     NamedEvent(String),
     ProcessIdle(Option<Duration>),
+    NewWindow {
+        class_name: String,
+        timeout: Duration,
+    },
 }
 
 /// Computes CPU usage percentage from CPU time delta, wall-clock delta, and
@@ -423,10 +433,84 @@ fn has_visible_window(pid: u32) -> bool {
     search.found
 }
 
+struct ClassWindowSnapshot<'a> {
+    target_class: &'a str,
+    handles: HashSet<isize>,
+}
+
+unsafe extern "system" fn enum_class_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY:
+    // - Why unsafe is necessary: `EnumWindows` passes `LPARAM` as an opaque pointer.
+    // - Preconditions: `lparam.0` is a valid pointer to `ClassWindowSnapshot` for the duration of `EnumWindows`.
+    // - Pointer/handle validity: `snap` is non-null and stack-allocated by `snapshot_visible_windows_by_class`.
+    // - Ownership/lifetime assumptions: `EnumWindows` runs synchronously on the calling thread.
+    // - Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows
+    // - Test coverage: `tests::measure_launch_new_window_smoke`.
+    let snap = unsafe { &mut *(lparam.0 as *mut ClassWindowSnapshot<'_>) };
+    // SAFETY: `hwnd` is a valid window handle supplied synchronously by `EnumWindows`.
+    // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return BOOL(1);
+    }
+    let mut buf = [0u16; 256];
+    // SAFETY:
+    // - Why unsafe is necessary: `GetClassNameW` is a Win32 FFI function writing into a UTF-16 buffer.
+    // - Preconditions: `hwnd` is supplied by `EnumWindows`; `buf` has capacity 256.
+    // - Pointer/handle validity: `&mut buf` is a valid stack-allocated slice.
+    // - Ownership/lifetime assumptions: `GetClassNameW` writes synchronously and returns the char count.
+    // - Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclassnamew
+    // - Test coverage: `tests::measure_launch_new_window_smoke`.
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len > 0 {
+        let class = String::from_utf16_lossy(&buf[..len as usize]);
+        if class == snap.target_class {
+            snap.handles.insert(hwnd.0 as isize);
+        }
+    }
+    BOOL(1)
+}
+
+fn snapshot_visible_windows_by_class(class_name: &str) -> HashSet<isize> {
+    let mut snap = ClassWindowSnapshot {
+        target_class: class_name,
+        handles: HashSet::new(),
+    };
+    let lparam = LPARAM((&raw mut snap) as isize);
+    // SAFETY:
+    // - Why unsafe is necessary: `EnumWindows` is a Win32 FFI function.
+    // - Preconditions: `enum_class_windows_cb` has `system` ABI and `lparam` points to `snap`.
+    // - Pointer/handle validity: `snap` lives on the stack for the entire synchronous call.
+    // - Ownership/lifetime assumptions: callback only mutates `snap` synchronously.
+    // - Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows
+    // - Test coverage: `tests::measure_launch_new_window_smoke`.
+    let _ = unsafe { EnumWindows(Some(enum_class_windows_cb), lparam) };
+    snap.handles
+}
+
+fn close_window_and_wait(hwnd_raw: isize, class_name: &str) {
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    // SAFETY:
+    // - Why unsafe is necessary: `PostMessageW` is a Win32 FFI function.
+    // - Preconditions: `hwnd` was observed as a visible top-level window of `class_name`.
+    // - Pointer/handle validity: `PostMessageW` validates `hwnd` in the kernel and returns `Err` if already destroyed.
+    // - Ownership/lifetime assumptions: asynchronous `WM_CLOSE` message; no ownership transfer.
+    // - Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew
+    // - Test coverage: `tests::measure_launch_new_window_smoke`.
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if !snapshot_visible_windows_by_class(class_name).contains(&hwnd_raw) {
+            break;
+        }
+        std::thread::sleep(POLL_STEP);
+    }
+}
+
 fn wait_for_readiness(
     child: &mut std::process::Child,
     signal: &ReadinessSignal,
-) -> Result<(), Error> {
+    pre_existing_windows: Option<&HashSet<isize>>,
+) -> Result<Option<isize>, Error> {
     let pid = child.id();
     let proc_handle = HANDLE(child.as_raw_handle());
 
@@ -435,10 +519,10 @@ fn wait_for_readiness(
             let deadline = Instant::now() + DEFAULT_READY_TIMEOUT;
             loop {
                 if has_visible_window(pid) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 if let Ok(Some(_)) = child.try_wait() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 if Instant::now() >= deadline {
                     return Err(Error::new("timed out waiting for first visible window"));
@@ -473,7 +557,7 @@ fn wait_for_readiness(
                             return Err(Error::from_win32("OpenEventW timed out", e));
                         }
                         if let Ok(Some(_)) = child.try_wait() {
-                            return Ok(());
+                            return Ok(None);
                         }
                         std::thread::sleep(POLL_STEP);
                     }
@@ -493,7 +577,7 @@ fn wait_for_readiness(
             // - Test coverage: `tests::measure_launch_smoke`.
             let wait_res = unsafe { WaitForSingleObject(event_handle.0, rem_ms) };
             if wait_res == WAIT_OBJECT_0 {
-                Ok(())
+                Ok(None)
             } else if wait_res == WAIT_TIMEOUT {
                 Err(Error::new("timed out waiting for named event"))
             } else {
@@ -517,14 +601,36 @@ fn wait_for_readiness(
             // - Test coverage: `tests::measure_launch_smoke`.
             let res = unsafe { WaitForInputIdle(proc_handle, timeout_ms) };
             if res == ERROR_SUCCESS.0 {
-                Ok(())
+                Ok(None)
             } else if res == WAIT_TIMEOUT.0 {
                 Err(Error::new("WaitForInputIdle timed out"))
             } else {
                 // Non-GUI / console processes have no input queue and return WAIT_FAILED;
                 // wait for clean exit in that case.
                 let _ = child.wait();
-                Ok(())
+                Ok(None)
+            }
+        }
+        ReadinessSignal::NewWindow {
+            class_name,
+            timeout,
+        } => {
+            let baseline = pre_existing_windows;
+            let deadline = Instant::now() + *timeout;
+            loop {
+                let current = snapshot_visible_windows_by_class(class_name);
+                if let Some(&new_hwnd) = current
+                    .iter()
+                    .find(|h| baseline.is_none_or(|b| !b.contains(h)))
+                {
+                    return Ok(Some(new_hwnd));
+                }
+                if Instant::now() >= deadline {
+                    return Err(Error::new(format!(
+                        "timed out waiting for new window of class '{class_name}'"
+                    )));
+                }
+                std::thread::sleep(POLL_STEP);
             }
         }
     }
@@ -550,26 +656,49 @@ fn clone_command(cmd: &Command) -> Command {
 }
 
 /// Launches `command` `runs` times, waits for `readiness`, and aggregates startup
-/// latency metrics. Each launched child process is cleanly terminated/waited.
+/// latency metrics. Each launched child process (and any detected `NewWindow`)
+/// is cleanly closed/waited between runs.
 pub fn measure_launch(
     command: &Command,
     readiness: ReadinessSignal,
     runs: usize,
 ) -> Result<StartupMetrics, Error> {
+    measure_launch_with_runs(command, readiness, runs).map(|(metrics, _)| metrics)
+}
+
+/// Same as [`measure_launch`], also returning the raw per-run durations in launch order.
+pub fn measure_launch_with_runs(
+    command: &Command,
+    readiness: ReadinessSignal,
+    runs: usize,
+) -> Result<(StartupMetrics, Vec<Duration>), Error> {
     if runs == 0 {
         return Err(Error::new("runs must be greater than zero"));
     }
 
     let mut durations = Vec::with_capacity(runs);
     for _ in 0..runs {
+        let pre_existing = match &readiness {
+            ReadinessSignal::NewWindow { class_name, .. } => {
+                Some(snapshot_visible_windows_by_class(class_name))
+            }
+            _ => None,
+        };
+
         let mut cmd = clone_command(command);
         let t0 = Instant::now();
         let mut child = cmd
             .spawn()
             .map_err(|e| Error::new(format!("failed to spawn process: {e}")))?;
 
-        let ready_res = wait_for_readiness(&mut child, &readiness);
+        let ready_res = wait_for_readiness(&mut child, &readiness, pre_existing.as_ref());
         let elapsed = t0.elapsed();
+
+        if let (Ok(Some(hwnd_raw)), ReadinessSignal::NewWindow { class_name, .. }) =
+            (&ready_res, &readiness)
+        {
+            close_window_and_wait(*hwnd_raw, class_name);
+        }
 
         if child.try_wait().ok().flatten().is_none() {
             let _ = child.kill();
@@ -591,7 +720,7 @@ pub fn measure_launch(
     let total: Duration = durations.iter().copied().sum();
     let mean = total / durations.len() as u32;
 
-    let mut sorted = durations;
+    let mut sorted = durations.clone();
     sorted.sort();
     let min = sorted[0];
     let max = sorted[sorted.len() - 1];
@@ -603,15 +732,18 @@ pub fn measure_launch(
         (lo + hi) / 2
     };
 
-    Ok(StartupMetrics {
-        runs,
-        cold,
-        warm,
-        mean,
-        median,
-        min,
-        max,
-    })
+    Ok((
+        StartupMetrics {
+            runs,
+            cold,
+            warm,
+            mean,
+            median,
+            min,
+            max,
+        },
+        durations,
+    ))
 }
 
 /// Checks whether an executable path exists or is resolvable on `PATH`.
@@ -716,5 +848,40 @@ mod tests {
             "mean CPU {:.2}% looks per-core rather than system-wide (logical_cpus={logical_cpus})",
             metrics.mean_cpu_percent
         );
+    }
+
+    #[test]
+    fn measure_launch_new_window_smoke() {
+        // On Windows 11 26H2, `notepad.exe` is an App Execution Alias stub that
+        // launches a packaged WinUI 3 window (`Notepad` class) asynchronously.
+        let cmd = Command::new("notepad.exe");
+        let metrics = measure_launch(
+            &cmd,
+            ReadinessSignal::NewWindow {
+                class_name: "Notepad".to_string(),
+                timeout: Duration::from_secs(10),
+            },
+            1,
+        );
+        if let Ok(m) = metrics {
+            assert_eq!(m.runs, 1);
+            assert!(m.mean > Duration::ZERO);
+        } else {
+            // Fallback to cmd.exe with ConsoleWindowClass if packaged Notepad UI
+            // is unavailable in a headless/session-0 environment.
+            let mut fallback = Command::new("cmd.exe");
+            fallback.args(["/K", "echo ready"]);
+            let m = measure_launch(
+                &fallback,
+                ReadinessSignal::NewWindow {
+                    class_name: "ConsoleWindowClass".to_string(),
+                    timeout: Duration::from_secs(10),
+                },
+                1,
+            )
+            .expect("NewWindow ConsoleWindowClass smoke test should succeed");
+            assert_eq!(m.runs, 1);
+            assert!(m.mean > Duration::ZERO);
+        }
     }
 }
