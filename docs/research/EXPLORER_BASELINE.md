@@ -80,6 +80,11 @@ cargo run -q -p nexus-benchmark --bin nexus-benchmark -- --launch-window explore
 
 Raw runs (ms): `588.793`, `420.685`, `440.978`, `439.655`, `430.978`, `399.831`, `443.617`, `431.972`, `398.432`, `410.821`.
 
+#### Target Implications & Warmup Notes
+
+- **Target implications:** Explorer's warm-startup median is `431.48 ms` (`424.11 ms` warm mean), so the original `"under 500 ms"` target is not a meaningful differentiator. Revise the P14 hypothesis target to **`warm startup median <= 400 ms`**.
+- **Warmup effect:** Run 1 took `588.79 ms` vs. `424.11 ms` warm mean (~38.8% / ~37% slower). The cause (cold shell/cache vs. window-manager warmup) is not isolated. P14 **must** discard the first run and pre-warm the dataset before recording warm startup.
+
 | Benchmark | Result | Method / Reason |
 | --- | --- | --- |
 | Cold startup (`N = 10`) | `not measured` | Requires controlled shell restart (killing all `explorer.exe`, waiting 5s, launching, and waiting for `CabinetWClass`), which disrupts the active desktop session. |
@@ -92,7 +97,7 @@ Raw runs (ms): `588.793`, `420.685`, `440.978`, `439.655`, `430.978`, `399.831`,
 
 1. **UI Automation (UIA) list-view completion (`small_100k`, `mixed_10k`)**: `nexus-benchmark` currently uses Win32 window enumeration (`EnumWindows` + `GetClassNameW`) and has no UIA (`IUIAutomation`) client, so it cannot drive Explorer's address bar or poll the list view's item count / progress indicator.
 2. **Controlled cold-shell restart**: Measuring true cold `explorer.exe` startup requires terminating the desktop shell and waiting for re-initialization in an isolated or scripted desktop session.
-3. **Configurable `--pid` polling interval**: `nexus-benchmark --pid` currently polls at a fixed 250 ms cadence rather than an explicit `--interval` flag (e.g. 1 Hz for idle, 100 ms for peak memory).
+3. **Configurable `--pid` polling interval**: `--interval-ms <ms>` was added to `nexus-benchmark --pid` after the initial R4 idle run (which used the 250 ms default).
 
 ## Limitations
 

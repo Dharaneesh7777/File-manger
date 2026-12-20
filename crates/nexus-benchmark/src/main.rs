@@ -14,7 +14,7 @@ use nexus_benchmark::{ReadinessSignal, measure_launch, measure_launch_with_runs,
 
 fn print_usage() {
     eprintln!("Usage:");
-    eprintln!("  nexus-benchmark --pid <pid> --duration <seconds>");
+    eprintln!("  nexus-benchmark --pid <pid> --duration <seconds> [--interval-ms <ms>]");
     eprintln!("  nexus-benchmark --launch <exe> --runs <n>");
     eprintln!(
         "  nexus-benchmark --launch-window <exe> [--arg <arg>] --class <class_name> --runs <n>"
@@ -54,7 +54,17 @@ fn main() -> ExitCode {
                 }
             };
             let duration = Duration::from_secs_f64(secs);
-            let interval = Duration::from_millis(250).min(duration);
+            let mut interval_ms: u64 = 250;
+            if args.len() >= 7 && args[5] == "--interval-ms" {
+                interval_ms = match args[6].parse() {
+                    Ok(v) if v > 0 => v,
+                    _ => {
+                        eprintln!("invalid interval-ms");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
+            let interval = Duration::from_millis(interval_ms).min(duration);
             match measure_pid(pid, duration, interval) {
                 Ok(metrics) => print_json(&metrics),
                 Err(e) => {
