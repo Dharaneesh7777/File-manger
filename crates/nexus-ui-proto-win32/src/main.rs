@@ -6,6 +6,7 @@ mod list_model;
 
 use std::cell::RefCell;
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -42,17 +43,19 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_DOWN, VK_END, VK_HOME, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
+    GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_HOME, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateMenu, CreateWindowExW,
-    DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW,
-    HMENU, IDC_ARROW, LoadCursorW, MF_POPUP, MF_STRING, MSG, OBJID_CLIENT, PostQuitMessage,
-    RegisterClassW, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBTRACK, SCROLLINFO,
-    SIF_ALL, SM_CXVSCROLL, SPI_GETHIGHCONTRAST, SW_SHOW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, WM_CHAR, WM_COMMAND, WM_CREATE,
-    WM_DESTROY, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSKEYDOWN, WM_VSCROLL, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VSCROLL,
+    DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, GWLP_USERDATA, GetClientRect, GetMessageW,
+    GetWindowLongPtrW, HMENU, IDC_ARROW, LoadCursorW, MF_POPUP, MF_STRING, MSG, MoveWindow,
+    OBJID_CLIENT, PostQuitMessage, RegisterClassW, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+    SB_THUMBTRACK, SCROLLINFO, SIF_ALL, SM_CXVSCROLL, SPI_GETHIGHCONTRAST, SW_SHOW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_CHAR,
+    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_VSCROLL, WNDCLASSW,
+    WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{BSTR, PCWSTR, Result as WinResult, implement, w};
 
@@ -61,6 +64,7 @@ const CMD_OPEN: usize = 1001;
 const CMD_PROPERTIES: usize = 1002;
 const BASE_ROW_HEIGHT: f32 = 24.0;
 const BASE_STATUS_HEIGHT: f32 = 28.0;
+const BASE_EDIT_HEIGHT: f32 = 28.0;
 
 #[derive(Clone, Copy)]
 struct ThemeColors {
@@ -209,6 +213,7 @@ impl IRawElementProviderSimple_Impl for ListUiaProvider_Impl {
 
 struct AppState {
     hwnd: HWND,
+    edit_hwnd: HWND,
     dpi: u32,
     selected: usize,
     scroll_top: usize,
@@ -219,6 +224,7 @@ struct AppState {
     render_target: Option<ID2D1HwndRenderTarget>,
     text_format: Option<IDWriteTextFormat>,
     last_paint_us: u128,
+    paint_samples_us: Vec<u128>,
 }
 
 impl AppState {
@@ -234,6 +240,27 @@ impl AppState {
         BASE_STATUS_HEIGHT * self.scale()
     }
 
+    fn edit_height(&self) -> f32 {
+        BASE_EDIT_HEIGHT * self.scale()
+    }
+
+    fn layout_edit_control(&self) {
+        if self.edit_hwnd.is_invalid() {
+            return;
+        }
+        let mut rc = RECT::default();
+        // SAFETY: `self.hwnd` is valid; `&mut rc` is a valid stack `RECT`.
+        // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclientrect
+        let _ = unsafe { GetClientRect(self.hwnd, &mut rc) };
+        let w = (rc.right - rc.left).max(1);
+        let h = (rc.bottom - rc.top).max(1);
+        let edit_h = self.edit_height().round() as i32;
+        let y = (h - edit_h).max(0);
+        // SAFETY: `self.edit_hwnd` is a valid child `EDIT` window handle.
+        // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-movewindow
+        let _ = unsafe { MoveWindow(self.edit_hwnd, 0, y, w, edit_h, true) };
+    }
+
     fn visible_rows(&self) -> usize {
         let mut rc = RECT::default();
         // SAFETY:
@@ -244,7 +271,8 @@ impl AppState {
         // - Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclientrect
         // - Test coverage: interactive window layout (M2/M4).
         let _ = unsafe { GetClientRect(self.hwnd, &mut rc) };
-        let list_h = ((rc.bottom - rc.top) as f32 - self.status_height()).max(1.0);
+        let list_h =
+            ((rc.bottom - rc.top) as f32 - self.status_height() - self.edit_height()).max(1.0);
         (list_h / self.row_height()).floor().max(1.0) as usize
     }
 
@@ -375,7 +403,7 @@ impl AppState {
         // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclientrect
         let _ = unsafe { GetClientRect(self.hwnd, &mut rc) };
         let width = (rc.right - rc.left).max(1) as f32;
-        let height = (rc.bottom - rc.top).max(1) as f32;
+        let list_bottom = ((rc.bottom - rc.top) as f32 - self.edit_height()).max(1.0);
         let row_h = self.row_height();
         let status_h = self.status_height();
         let vis = self.visible_rows();
@@ -424,7 +452,7 @@ impl AppState {
 
                 for idx in self.scroll_top..end_idx {
                     let y = status_h + ((idx - self.scroll_top) as f32) * row_h;
-                    if y >= height {
+                    if y >= list_bottom {
                         break;
                     }
                     let row_rect = D2D_RECT_F {
@@ -467,7 +495,9 @@ impl AppState {
                 self.render_target = None;
             }
         }
-        self.last_paint_us = t0.elapsed().as_micros();
+        let elapsed_us = t0.elapsed().as_micros();
+        self.last_paint_us = elapsed_us;
+        self.paint_samples_us.push(elapsed_us);
     }
 }
 
@@ -537,8 +567,15 @@ unsafe extern "system" fn wnd_proc(
                 // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1hwndrendertarget-resize
                 let _ = unsafe { rt.Resize(&size) };
             }
+            st.layout_edit_control();
             st.sync_scrollbar();
             st.invalidate();
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            // SAFETY: `SetFocus` returns keyboard focus to the list window when clicked.
+            // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setfocus
+            let _ = unsafe { SetFocus(Some(hwnd)) };
             LRESULT(0)
         }
         WM_DPICHANGED => {
@@ -548,6 +585,7 @@ unsafe extern "system" fn wnd_proc(
                 let mut st = state_rc.borrow_mut();
                 st.dpi = new_dpi.max(96);
                 st.recreate_text_format();
+                st.layout_edit_control();
                 st.sync_scrollbar();
             }
             if !suggested.is_null() {
@@ -758,7 +796,33 @@ fn create_app_menu() -> WinResult<HMENU> {
     }
 }
 
+fn parse_paint_log_arg() -> Option<PathBuf> {
+    let args: Vec<String> = std::env::args().collect();
+    args.windows(2)
+        .find(|w| w[0] == "--paint-log")
+        .map(|w| PathBuf::from(&w[1]))
+}
+
+fn write_paint_log(path: &std::path::Path, samples: &[u128]) {
+    if samples.is_empty() {
+        return;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let count = sorted.len();
+    let sum: u128 = sorted.iter().sum();
+    let mean_us = sum as f64 / count as f64;
+    let p95_idx = ((count - 1) * 95) / 100;
+    let p95_us = sorted[p95_idx];
+    let max_us = sorted[count - 1];
+    let body = format!(
+        "samples={count}\nmean_us={mean_us:.2}\np95_us={p95_us}\nmax_us={max_us}\nraw_us={samples:?}\n"
+    );
+    let _ = std::fs::write(path, body);
+}
+
 fn main() -> WinResult<()> {
+    let paint_log_path = parse_paint_log_arg();
     // SAFETY:
     // - Why unsafe is necessary: `CoInitializeEx` and `SetProcessDpiAwarenessContext` are Win32/COM FFI calls.
     // - Preconditions: called once on the UI thread before creating windows or COM objects.
@@ -806,6 +870,7 @@ fn main() -> WinResult<()> {
 
     let state = Rc::new(RefCell::new(AppState {
         hwnd: HWND::default(),
+        edit_hwnd: HWND::default(),
         dpi: 96,
         selected: 0,
         scroll_top: 0,
@@ -817,6 +882,7 @@ fn main() -> WinResult<()> {
         render_target: None,
         text_format: None,
         last_paint_us: 0,
+        paint_samples_us: Vec::new(),
     }));
 
     let menu = create_app_menu()?;
@@ -845,14 +911,38 @@ fn main() -> WinResult<()> {
         )?
     };
 
+    // SAFETY: `CreateWindowExW` creates the child `EDIT` control for IME testing (D2).
+    // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/controls/edit-controls
+    let edit_hwnd = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_BORDER
+                | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            0,
+            0,
+            800,
+            BASE_EDIT_HEIGHT as i32,
+            Some(hwnd),
+            None,
+            Some(hinstance.into()),
+            None,
+        )?
+    };
+
     {
         let mut st = state.borrow_mut();
         st.hwnd = hwnd;
+        st.edit_hwnd = edit_hwnd;
         // SAFETY: `GetDpiForWindow` returns the DPI for a valid `HWND`.
         // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         st.dpi = dpi.max(96);
         st.recreate_text_format();
+        st.layout_edit_control();
         st.sync_scrollbar();
     }
 
@@ -870,6 +960,10 @@ fn main() -> WinResult<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+
+    if let Some(path) = paint_log_path {
+        write_paint_log(&path, &state.borrow().paint_samples_us);
     }
 
     // SAFETY: balances `CoInitializeEx` at the start of `main`.
