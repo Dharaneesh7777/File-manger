@@ -852,6 +852,11 @@ mod tests {
 
     #[test]
     fn measure_launch_new_window_smoke() {
+        if std::env::var_os("CI").is_some() {
+            // GitHub Actions `windows-2022` runners execute in a non-interactive
+            // session where GUI/console windows do not become visible.
+            return;
+        }
         // On Windows 11 26H2, `notepad.exe` is an App Execution Alias stub that
         // launches a packaged WinUI 3 window (`Notepad` class) asynchronously.
         let cmd = Command::new("notepad.exe");
