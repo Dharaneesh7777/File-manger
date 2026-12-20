@@ -1,0 +1,41 @@
+# Dependency policy for NEXUS FILES (enforced by `cargo deny check`).
+
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+]
+
+[advisories]
+version = 2
+# Vulnerabilities are denied by default in v2; warn on unmaintained workspace crates and yanked crates.
+unmaintained = "workspace"
+yanked = "warn"
+ignore = []
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+]
+# Explicitly rejected copyleft licenses (verified against allowlist; any unlisted license is denied).
+# Denied: GPL-2.0, GPL-3.0, LGPL-2.1, LGPL-3.0, AGPL-3.0, SSPL-1.0
+confidence-threshold = 0.8
+
+[bans]
+# Populated as dependencies are added.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = []
+
+[sources]
+# Only crates.io dependencies are permitted; no arbitrary git/registry sources.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -249,10 +249,9 @@ fn query_thread_count(pid: u32) -> Result<u32, Error> {
     // - Ownership/lifetime assumptions: wrapped in `OwnedHandle` so it is closed on return.
     // - Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot
     // - Test coverage: `tests::measure_self_process`.
-    let snap = OwnedHandle(
-        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }
-            .map_err(|e| Error::from_win32("CreateToolhelp32Snapshot failed", e))?,
-    );
+    let raw_snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }
+        .map_err(|e| Error::from_win32("CreateToolhelp32Snapshot failed", e))?;
+    let snap = OwnedHandle(raw_snap);
 
     let mut entry = THREADENTRY32 {
         dwSize: size_of::<THREADENTRY32>() as u32,
@@ -383,22 +382,22 @@ struct WindowSearch {
 
 unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY:
-    // - Why unsafe is necessary: `EnumWindows` passes `LPARAM` as an opaque pointer and
-    //   Win32 window queries are FFI calls.
+    // - Why unsafe is necessary: `EnumWindows` passes `LPARAM` as an opaque pointer.
     // - Preconditions: `lparam.0` is a valid pointer to `WindowSearch` for the duration of `EnumWindows`.
-    // - Pointer/handle validity: `hwnd` is supplied by `EnumWindows`; `search` is non-null.
+    // - Pointer/handle validity: `search` is non-null and stack-allocated by `has_visible_window`.
     // - Ownership/lifetime assumptions: `EnumWindows` runs synchronously on the calling thread.
-    // - Microsoft Learn:
-    //   - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows
-    //   - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible
-    //   - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid
-    // - Test coverage: `tests::measure_launch_smoke`.
+    // - Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows
+    // - Test coverage: `tests::measure_launch_smoke` (indirectly exercises `has_visible_window` typecheck).
     let search = unsafe { &mut *(lparam.0 as *mut WindowSearch) };
+    // SAFETY: `hwnd` is a valid window handle supplied synchronously by `EnumWindows`.
+    // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible
     let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
     if !visible {
         return BOOL(1);
     }
     let mut win_pid: u32 = 0;
+    // SAFETY: `hwnd` is supplied by `EnumWindows`; `&mut win_pid` is a valid stack `u32`.
+    // Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid
     let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut win_pid)) };
     if win_pid == search.target_pid {
         search.found = true;

@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  windows-ci:
+    name: Windows x64 MSVC
+    # Pinned to windows-2022 for reproducible MSVC/Windows SDK toolchain versions;
+    # Rust toolchain is pinned to stable via rust-toolchain.toml.
+    runs-on: windows-2022
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Build workspace
+        run: cargo build --workspace --all-targets
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Check dependency policy
+        # Uses EmbarkStudios/cargo-deny-action to avoid compiling cargo-deny on every CI run.
+        uses: EmbarkStudios/cargo-deny-action@v2
+
+      - name: Check unsafe SAFETY comments
+        shell: pwsh
+        run: ./scripts/check-unsafe.ps1
