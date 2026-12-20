@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Enforces the NEXUS FILES unsafe code policy across crates/**/*.rs.
+    Enforces the NEXUS FILES unsafe code policy across crates/**/*.rs and tests/**/*.rs.
 
 .DESCRIPTION
-    Scans all Rust source files under `crates/` for unsafe items or blocks:
+    Scans all Rust source files under `crates/` and `tests/` for unsafe items or blocks:
       - `unsafe fn`
       - `unsafe {`
       - `unsafe impl`
@@ -154,13 +154,13 @@ function Strip-CommentsAndStrings {
     return $sb.ToString()
 }
 
-$cratesDir = Join-Path $Root "crates"
-if (-not (Test-Path $cratesDir)) {
-    Write-Error "crates directory not found at $cratesDir"
+$scanDirs = @((Join-Path $Root "crates"), (Join-Path $Root "tests")) | Where-Object { Test-Path $_ }
+if ($scanDirs.Count -eq 0) {
+    Write-Error "neither crates nor tests directory found under $Root"
     exit 1
 }
 
-$files = Get-ChildItem -Path $cratesDir -Recurse -Filter "*.rs" -File
+$files = $scanDirs | ForEach-Object { Get-ChildItem -Path $_ -Recurse -Filter "*.rs" -File }
 $violations = [System.Collections.Generic.List[string]]::new()
 $unsafePattern = '\bunsafe\s+(?:fn\b|\{|impl\b|trait\b)'
 
